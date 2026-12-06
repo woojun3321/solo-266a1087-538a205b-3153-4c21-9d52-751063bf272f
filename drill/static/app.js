@@ -10,6 +10,14 @@
   ];
   const STATE_KEYS = ["A", "B", "C", "D"];
 
+  // Leaf provenance returned by /api/pki (mirrors drill/pki.py labels).
+  const LEAF_STATUS_META = {
+    reused: { label: "卷内复用", cls: "ls-reused", icon: "✓" },
+    adopted: { label: "上轮材料沿用", cls: "ls-adopted", icon: "⇪" },
+    issued: { label: "空卷首次签发", cls: "ls-issued", icon: "✦" },
+    reissued: { label: "缺损补签", cls: "ls-reissued", icon: "↻" },
+  };
+
   const $ = (id) => document.getElementById(id);
 
   const state = {
@@ -19,8 +27,44 @@
     selected: new Set(),
     session: null,
     probeMap: new Map(),
+    pki: null,
     busy: false,
   };
+
+  function shortFingerprint(fp, groups) {
+    if (!fp) return "-";
+    const parts = String(fp).split(":");
+    return parts.slice(0, groups || 6).join(":") + "…";
+  }
+
+  function formatTime(iso) {
+    if (!iso) return "-";
+    return String(iso).replace("T", " ").slice(0, 16);
+  }
+
+  async function copyText(text, btn) {
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch (_) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
+      ta.remove();
+    }
+    if (btn) {
+      const old = btn.textContent;
+      btn.textContent = ok ? "已复制 ✓" : "复制失败";
+      btn.classList.add("copied");
+      setTimeout(() => { btn.textContent = old; btn.classList.remove("copied"); }, 1400);
+    }
+    return ok;
+  }
 
   function escapeHtml(value) {
     return String(value == null ? "" : value)
@@ -48,7 +92,7 @@
 
   function setBusy(busy) {
     state.busy = busy;
-    ["btnPlan", "btnStep", "btnRetry", "btnRetryFail", "btnProbeAll", "btnReset", "btnRefresh"]
+    ["btnPlan", "btnStep", "btnRetry", "btnRetryFail", "btnProbeAll", "btnReset", "btnRefresh", "btnRefreshPki"]
       .forEach((id) => { const el = $(id); if (el) el.disabled = busy; });
   }
 
@@ -68,6 +112,18 @@
 
   /* ------------------------------------------------------------ rendering */
 
+  function currentLeafFor(nodeId, certGen) {
+    const pki = state.pki;
+    if (!pki || !pki.leaves || !pki.leaves[nodeId]) return null;
+    return pki.leaves[nodeId][certGen] || null;
+  }
+
+  function leafChipHtml(lf, extraClass) {
+    if (!lf) return "";
+    const meta = LEAF_STATUS_META[lf.status] || { label: lf.status_label || lf.status, cls: "ls-issued", icon: "?" };
+    return `<span class="leaf-chip mini ${meta.cls} ${extraClass || ""}" title="${escapeHtml(lf.reason || "")}"><span class="lc-icon">${meta.icon}</span>${escapeHtml(meta.label)}</span>`;
+  }
+
   function renderNodes() {
     const grid = $("nodeGrid");
     if (!state.topo) return;
@@ -75,6 +131,10 @@
       const s = state.liveStates[n.id] ?? 0;
       const info = stateInfo(s);
       const port = state.ports[n.id];
+      const lf = currentLeafFor(n.id, info.cert);
+      const leafLine = lf
+        ? `<div class="nc-leaf">当前叶证 ${leafChipHtml(lf)}<span class="nc-leaf-fp" title="${escapeHtml(lf.fingerprint_sha256)}｜${escapeHtml(lf.issuer_cn)}">${escapeHtml(lf.fingerprint_short)}</span></div>`
+        : "";
       return `
         <div class="node-card" style="--st:${info.color}">
           <div class="nc-top">
@@ -91,6 +151,7 @@
             <div>证书：<b>${escapeHtml(info.cert_label)}</b></div>
             <div>信任：<b>${escapeHtml(info.trust_label)}</b></div>
           </div>
+          ${leafLine}
           <div class="nc-port">listener 127.0.0.1:${port || "-"} · mTLS CERT_REQUIRED</div>
         </div>`;
     }).join("");
@@ -99,6 +160,119 @@
     const anyPort = Object.values(state.ports).some((p) => p);
     badge.textContent = anyPort ? "环境就绪 · 4 个 mTLS 节点在线" : "环境初始化中…";
     badge.classList.toggle("down", !anyPort);
+    renderHeaderCaFps();
+  }
+
+  function renderHeaderCaFps() {
+    const pki = state.pki;
+    if (!pki || !pki.ca) return;
+    const oldBadge = $("caBadgeOld");
+    const newBadge = $("caBadgeNew");
+    if (oldBadge && pki.ca.old) {
+      oldBadge.innerHTML = `<i></i>OLD CA（旧根）· ${escapeHtml(shortFingerprint(pki.ca.old.fingerprint_sha256, 4))}`;
+      oldBadge.title = `OLD CA SHA-256：${pki.ca.old.fingerprint_sha256}`;
+    }
+    if (newBadge && pki.ca.new) {
+      newBadge.innerHTML = `<i></i>NEW CA（新根）· ${escapeHtml(shortFingerprint(pki.ca.new.fingerprint_sha256, 4))}`;
+      newBadge.title = `NEW CA SHA-256：${pki.ca.new.fingerprint_sha256}`;
+    }
+  }
+
+  /* ------------------------------------------------------------ PKI ledger */
+
+  function renderPkiBanner() {
+    const box = $("pkiStartupBanner");
+    if (!box || !state.pki) return;
+    const pki = state.pki;
+    if (pki.repairs && pki.repairs.length) {
+      const items = pki.repairs.map((r) => `
+        <li>${escapeHtml(r.node_label)}（<code>${escapeHtml(r.node_id)}</code>）· ${escapeHtml(r.generation_label || (r.generation === "old" ? "OLD CA 代" : "NEW CA 代"))}：${escapeHtml(r.defect || "材料异常")} →
+          ${r.action === "adopted" ? "已从上一轮 live 束沿用有效证书并写入叶库" : "已只补签这一份"}</li>`).join("");
+      box.innerHTML = `
+        <div class="pki-banner pki-banner-warn">
+          <b>启动核对：发现 ${pki.repairs.length} 份叶证书材料异常，已按“只处理这一份”策略沿用或补签，并在节点启用前备齐；两代 CA 均完整沿用、未受影响。</b>
+          <ul class="pki-repair-list">${items}</ul>
+        </div>`;
+    } else if (pki.volume_mode === "existing") {
+      box.innerHTML = `<div class="pki-banner pki-banner-ok">✅ 已从保留的数据卷沿用两代 CA，指纹与上一轮一致；4 节点 × 2 代共 8 份叶证书全部有效复用（含上一轮结束时仍在使用的 NEW 证书）。新一轮演练从旧根状态 A 开始。</div>`;
+    } else {
+      box.innerHTML = `<div class="pki-banner pki-banner-info">🆕 空数据卷：已首次生成 OLD/NEW 两代 CA 与 4 节点 × 2 代共 8 份叶证书。请值班员记录下方两代 CA 的 SHA-256 指纹；以后保留数据卷重建容器时，用同一指纹核对身份。</div>`;
+    }
+  }
+
+  function caPanelHtml(gen, ca) {
+    const isOld = gen === "old";
+    const dot = isOld ? "#f59e0b" : "#34d399";
+    const sourceClass = ca.source === "volume" ? "src-volume" : "src-generated";
+    const sourceText = ca.source === "volume" ? "数据卷沿用 · 重建后身份不变" : "空卷首次生成";
+    return `
+      <div class="ca-fp-panel ca-fp-${gen}">
+        <div class="cfp-head">
+          <span class="ca-dot" style="background:${dot}"></span>
+          <b>${escapeHtml(ca.label || (isOld ? "OLD CA（旧根）" : "NEW CA（新根）"))}</b>
+          <span class="cfp-source ${sourceClass}">${escapeHtml(sourceText)}</span>
+        </div>
+        <div class="cfp-cn">证书 CN：<code>${escapeHtml(ca.common_name)}</code></div>
+        <div class="cfp-fp-line">
+          <span class="cfp-fp" title="SHA-256 指纹（OpenSSL 冒号格式）">SHA256&nbsp;${escapeHtml(ca.fingerprint_sha256)}</span>
+          <button type="button" class="btn btn-mini btn-copy" data-copy="${escapeHtml(ca.fingerprint_sha256)}">复制</button>
+        </div>
+        <div class="cfp-meta">有效期 ${escapeHtml(formatTime(ca.not_before))} ~ ${escapeHtml(formatTime(ca.not_after))}<br>卷内文件 <code>${escapeHtml(ca.path || "")}/ca.cert.pem</code></div>
+      </div>`;
+  }
+
+  function leafCellHtml(nodeId, gen) {
+    const lf = state.pki.leaves[nodeId][gen];
+    if (!lf) return '<td><span class="muted">无台账记录</span></td>';
+    const meta = LEAF_STATUS_META[lf.status] || {
+      label: lf.status_label || lf.status, cls: "ls-issued", icon: "?",
+    };
+    return `
+      <td>
+        <div class="leaf-cell ${meta.cls}">
+          <span class="leaf-chip ${meta.cls}"><span class="lc-icon">${meta.icon}</span>${escapeHtml(meta.label)}</span>
+          <span class="leaf-fp" title="${escapeHtml(lf.fingerprint_sha256)}｜签发者 ${escapeHtml(lf.issuer_cn || "")}｜有效期至 ${escapeHtml((lf.not_after || "").slice(0, 10))}">${escapeHtml(lf.fingerprint_short)}</span>
+          <span class="leaf-reason" title="${escapeHtml(lf.reason || "")}">${escapeHtml(lf.reason || "")}</span>
+        </div>
+      </td>`;
+  }
+
+  function renderPki() {
+    if (!state.pki) return;
+    renderPkiBanner();
+    const grid = $("caFpGrid");
+    if (grid && state.pki.ca) {
+      grid.innerHTML = caPanelHtml("old", state.pki.ca.old) + caPanelHtml("new", state.pki.ca.new);
+    }
+    const body = $("pkiLedgerBody");
+    if (body) {
+      const nodeIds = state.topo ? state.topo.nodes.map((n) => n.id) : Object.keys(state.pki.leaves);
+      body.innerHTML = nodeIds.map((nodeId) => {
+        const node = (state.topo && state.topo.nodes.find((n) => n.id === nodeId)) || { label: nodeId, id: nodeId };
+        return `
+          <tr>
+            <td class="ledger-node"><b>${escapeHtml(node.label)}</b><br><span class="muted" style="font-family:monospace;font-size:11px">${escapeHtml(nodeId)}</span></td>
+            ${leafCellHtml(nodeId, "old")}
+            ${leafCellHtml(nodeId, "new")}
+          </tr>`;
+      }).join("");
+    }
+    renderHeaderCaFps();
+    renderNodes();
+  }
+
+  async function loadPki() {
+    try {
+      const r = await api("/api/pki");
+      state.pki = r;
+      renderPki();
+    } catch (e) {
+      const box = $("pkiStartupBanner");
+      if (box) {
+        box.hidden = false;
+        box.innerHTML = `<div class="pki-banner pki-banner-bad">CA 指纹与证书台账加载失败：${escapeHtml(e.message)}</div>`;
+      }
+    }
   }
 
   function renderLinkGroups() {
@@ -470,6 +644,7 @@
       renderLinkGroups();
       renderNodes();
       renderProbeList();
+      await loadPki();
     } catch (e) {
       alert("刷新失败：" + e.message);
     } finally {
@@ -492,6 +667,27 @@
     $("btnProbeAll").addEventListener("click", probeAllNow);
     $("btnReset").addEventListener("click", resetDrill);
     $("btnRefresh").addEventListener("click", refreshTopology);
+    $("btnRefreshPki").addEventListener("click", () => loadPki());
+    $("btnCopyAllFp").addEventListener("click", async (ev) => {
+      if (!state.pki) { await loadPki(); }
+      const pki = state.pki;
+      if (!pki || !pki.ca) return;
+      const text = [
+        "mTLS 换根演练台 CA 指纹核对（drill-data 数据卷）",
+        `OLD CA（${pki.ca.old.common_name}） SHA-256: ${pki.ca.old.fingerprint_sha256}`,
+        `NEW CA（${pki.ca.new.common_name}） SHA-256: ${pki.ca.new.fingerprint_sha256}`,
+        `数据卷模式: ${pki.volume_mode}（empty=空卷初始化 / existing=沿用既有材料）`,
+      ].join("\n");
+      await copyText(text, ev.currentTarget);
+    });
+
+    // Delegated copy for every [data-copy] fingerprint button; works for the
+    // server-rendered Jinja card and the JS re-rendered panels alike.
+    document.addEventListener("click", (ev) => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest("[data-copy]") : null;
+      if (!btn) return;
+      copyText(btn.getAttribute("data-copy") || "", btn);
+    });
 
     document.querySelectorAll(".link-toolbar [data-select]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -529,6 +725,7 @@
       renderLinkGroups();
       renderNodes();
       renderProbeList();
+      await loadPki();
 
       const st = await api("/api/state");
       if (st.session) {

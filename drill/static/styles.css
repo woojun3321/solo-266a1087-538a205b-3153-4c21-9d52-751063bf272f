@@ -260,3 +260,63 @@ table.plan-table { width: 100%; border-collapse: collapse; min-width: 760px; fon
 .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.4); border-top-color: #fff; border-radius: 50%; animation: spin .7s linear infinite; }
 .btn-primary .spinner { border-color: rgba(255,255,255,.45); border-top-color: #fff; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* ---------- CA fingerprint + leaf reuse ledger ---------- */
+.step-no-icon { background: var(--primary-soft); color: var(--primary-dark); }
+.pki-banner { border-radius: 12px; padding: 11px 14px; font-size: 13px; border: 1px solid; margin-bottom: 14px; }
+.pki-banner-ok { background: var(--ok-soft); border-color: #6ee7b7; color: #064e3b; }
+.pki-banner-info { background: #eff6ff; border-color: #bfdbfe; color: #1e3a8a; }
+.pki-banner-warn { background: var(--warn-soft); border-color: #fcd34d; color: #78350f; }
+.pki-banner-bad { background: var(--bad-soft); border-color: #fca5a5; color: #7f1d1d; }
+.pki-repair-list { margin: 7px 0 0; padding-left: 20px; display: grid; gap: 3px; }
+
+.ca-fp-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+@media (max-width: 860px) { .ca-fp-grid { grid-template-columns: 1fr; } }
+.ca-fp-panel {
+  border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
+  background: linear-gradient(180deg, #f8fafc, #fff); border-left: 4px solid var(--slate);
+  min-width: 0;
+}
+.ca-fp-old { border-left-color: #d97706; }
+.ca-fp-new { border-left-color: #059669; }
+.cfp-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cfp-head b { font-size: 14px; }
+.ca-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.cfp-source { font-size: 11px; font-weight: 700; padding: 2px 9px; border-radius: 999px; margin-left: auto; }
+.cfp-source.src-volume { background: var(--ok-soft); color: var(--ok); }
+.cfp-source.src-generated { background: #e0e7ff; color: #3730a3; }
+.cfp-cn { margin-top: 8px; font-size: 12.5px; color: var(--ink-2); }
+.cfp-fp-line { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+.cfp-fp {
+  font-family: "JetBrains Mono", SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-size: 11.5px; color: var(--ink); word-break: break-all; line-height: 1.5;
+  background: #f8fafc; border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px;
+  flex: 1 1 260px; min-width: 0;
+}
+.btn-copy.copied { background: var(--ok-soft); border-color: #6ee7b7; color: var(--ok); }
+.cfp-meta { margin-top: 7px; font-size: 11.5px; color: var(--muted); line-height: 1.6; }
+
+.pki-ledger-wrap { margin-top: 2px; }
+table.pki-ledger { width: 100%; border-collapse: collapse; min-width: 720px; font-size: 12.5px; }
+.pki-ledger th { background: #f8fafc; text-align: left; padding: 10px 12px; font-size: 12px; color: var(--muted); font-weight: 700; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.pki-ledger td { padding: 10px 12px; border-bottom: 1px solid #f1f5f9; vertical-align: top; }
+.pki-ledger tr:last-child td { border-bottom: none; }
+.ledger-node { white-space: nowrap; }
+.leaf-cell { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.leaf-chip {
+  display: inline-flex; align-items: center; gap: 5px; align-self: flex-start;
+  font-size: 11.5px; font-weight: 700; padding: 2px 9px; border-radius: 999px; white-space: nowrap;
+}
+.leaf-chip.mini { font-size: 10.5px; padding: 1px 7px; }
+.leaf-chip .lc-icon { font-weight: 900; }
+.ls-reused { background: var(--ok-soft); color: var(--ok); }
+.ls-adopted { background: #dbeafe; color: #1d4ed8; }
+.ls-issued { background: #e0e7ff; color: #3730a3; }
+.ls-reissued { background: var(--bad-soft); color: var(--bad); }
+.leaf-fp {
+  font-family: "JetBrains Mono", SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-size: 11px; color: var(--ink-2); word-break: break-all;
+}
+.leaf-reason { color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+.nc-leaf { margin-top: 6px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.nc-leaf-fp { font-family: monospace; font-size: 10.5px; color: var(--muted); word-break: break-all; }

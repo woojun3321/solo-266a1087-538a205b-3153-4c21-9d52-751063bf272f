@@ -23,8 +23,8 @@
         </div>
       </div>
       <div class="ca-badges">
-        <span class="ca-badge ca-old"><i></i>OLD CA（旧根）</span>
-        <span class="ca-badge ca-new"><i></i>NEW CA（新根）</span>
+        <span class="ca-badge ca-old" id="caBadgeOld" title="OLD CA SHA-256 指纹（页面台账可复制完整值）"><i></i>OLD CA（旧根）· 指纹加载中…</span>
+        <span class="ca-badge ca-new" id="caBadgeNew" title="NEW CA SHA-256 指纹（页面台账可复制完整值）"><i></i>NEW CA（新根）· 指纹加载中…</span>
         <span class="env-badge" id="envBadge">环境初始化中…</span>
       </div>
     </div>
@@ -42,6 +42,92 @@
       </div>
       <div class="node-grid" id="nodeGrid"><!-- JS render --></div>
       <p class="hint">节点状态含义：<b>A</b>=旧证书/仅旧根（基线） · <b>B</b>=旧证书/双根 · <b>C</b>=新证书/双根 · <b>D</b>=新证书/仅新根（目标）。重载会真实重建该节点的 TLS 监听并更换证书与信任束。</p>
+    </section>
+
+    <!-- CA 指纹核对 + 节点/代别叶证书复用台账（服务端直出，app.js 可刷新） -->
+    <section class="card" id="pkiCard">
+      <div class="card-head">
+        <h2>
+          <span class="step-no step-no-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+          </span>
+          CA 指纹核对与证书复用台账
+        </h2>
+        <div class="card-actions">
+          <button class="btn btn-ghost btn-mini" id="btnCopyAllFp" type="button">复制两代指纹</button>
+          <button class="btn btn-ghost btn-mini" id="btnRefreshPki" type="button">刷新台账</button>
+        </div>
+      </div>
+
+      <div id="pkiStartupBanner">
+        {% if pki %}
+          {% if pki.repairs %}
+          <div class="pki-banner pki-banner-warn">
+            <b>启动核对：发现 {{ pki.repairs|length }} 份叶证书材料异常，已按“只处理这一份”策略沿用或补签，并在节点启用前备齐；两代 CA 均完整沿用、未受影响。</b>
+            <ul class="pki-repair-list">
+              {% for r in pki.repairs %}
+              <li>{{ r.node_label }}（<code>{{ r.node_id }}</code>）· {{ r.generation_label }}：{{ r.defect }} →
+                {% if r.action == 'adopted' %}已从上一轮 live 束沿用有效证书并写入叶库{% else %}已仅补签新证书{% endif %}
+              </li>
+              {% endfor %}
+            </ul>
+          </div>
+          {% elif pki.volume_mode == 'existing' %}
+          <div class="pki-banner pki-banner-ok">✅ 已从保留的数据卷沿用两代 CA，指纹与上一轮一致；4 节点 × 2 代共 8 份叶证书全部有效复用（含上一轮结束时仍在使用的 NEW 证书）。新一轮演练从旧根状态 A 开始。</div>
+          {% else %}
+          <div class="pki-banner pki-banner-info">🆕 空数据卷：已首次生成 OLD/NEW 两代 CA 与 4 节点 × 2 代共 8 份叶证书。请值班员记录下方两代 CA 的 SHA-256 指纹；以后保留数据卷重建容器时，用同一指纹核对身份。</div>
+          {% endif %}
+        {% else %}
+        <div class="pki-banner pki-banner-info">PKI 台账加载中…</div>
+        {% endif %}
+      </div>
+
+      <div class="ca-fp-grid" id="caFpGrid">
+        {% if pki %}
+          {% for gen in ['old', 'new'] %}
+          {% set ca = pki.ca[gen] %}
+          <div class="ca-fp-panel ca-fp-{{ gen }}">
+            <div class="cfp-head">
+              <span class="ca-dot" style="background:{{ '#f59e0b' if gen == 'old' else '#34d399' }}"></span>
+              <b>{{ ca.label }}</b>
+              <span class="cfp-source {{ 'src-volume' if ca.source == 'volume' else 'src-generated' }}">{{ '数据卷沿用 · 重建后身份不变' if ca.source == 'volume' else '空卷首次生成' }}</span>
+            </div>
+            <div class="cfp-cn">证书 CN：<code>{{ ca.common_name }}</code></div>
+            <div class="cfp-fp-line">
+              <span class="cfp-fp" title="SHA-256 指纹（OpenSSL 冒号格式）">SHA256&nbsp;{{ ca.fingerprint_sha256 }}</span>
+              <button type="button" class="btn btn-mini btn-copy" data-copy="{{ ca.fingerprint_sha256 }}">复制</button>
+            </div>
+            <div class="cfp-meta">有效期 {{ ca.not_before[:16].replace('T', ' ') }} ~ {{ ca.not_after[:16].replace('T', ' ') }}<br>卷内文件 <code>{{ ca.path }}/ca.cert.pem</code></div>
+          </div>
+          {% endfor %}
+        {% endif %}
+      </div>
+
+      <div class="table-wrap pki-ledger-wrap">
+        <table class="pki-ledger">
+          <thead><tr><th>节点</th><th>OLD CA 代叶证书（状态 A/B 使用）</th><th>NEW CA 代叶证书（状态 C/D 使用）</th></tr></thead>
+          <tbody id="pkiLedgerBody">
+            {% if pki %}
+              {% for n in nodes %}
+              <tr>
+                <td class="ledger-node"><b>{{ n.label }}</b><br><span class="muted" style="font-family:monospace;font-size:11px">{{ n.id }}</span></td>
+                {% for gen in ['old', 'new'] %}
+                {% set lf = pki.leaves[n.id][gen] %}
+                <td>
+                  <div class="leaf-cell ls-{{ lf.status }}">
+                    <span class="leaf-chip ls-{{ lf.status }}"><span class="lc-icon">{% if lf.status == 'reused' %}✓{% elif lf.status == 'adopted' %}⇪{% elif lf.status == 'issued' %}✦{% else %}↻{% endif %}</span>{{ lf.status_label }}</span>
+                    <span class="leaf-fp" title="{{ lf.fingerprint_sha256 }}｜签发者 {{ lf.issuer_cn }}｜有效期至 {{ lf.not_after[:10] }}">{{ lf.fingerprint_short }}</span>
+                    <span class="leaf-reason">{{ lf.reason }}</span>
+                  </div>
+                </td>
+                {% endfor %}
+              </tr>
+              {% endfor %}
+            {% endif %}
+          </tbody>
+        </table>
+      </div>
+      <p class="hint">核对方法：保留命名卷执行 <code>docker compose up --build</code> 重建容器后，本页两代 CA 的 SHA-256 指纹必须与上一轮记录一致（也可在卷内对 <code>pki/old/ca.cert.pem</code>、<code>pki/new/ca.cert.pem</code> 运行 <code>openssl x509 -noout -fingerprint -sha256</code> 比对）。任一代 CA 缺件、损坏或证书与私钥不配对时，服务拒绝启动并在容器日志中报出是哪一代，原文件保留；单份叶证书缺损或与节点名/签发根/私钥对不上时，只补签该节点该代这一份，并在节点用到前备齐。</p>
     </section>
 
     <div class="layout-grid">
@@ -139,10 +225,11 @@
         <section class="card">
           <div class="card-head"><h2>演练说明</h2></div>
           <ul class="note-list">
-            <li>4 个节点均为进程内真实 TLS 服务（127.0.0.1 临时端口），证书由内置 OLD/NEW CA 用 RSA-2048 实时签发，校验使用 OpenSSL 完整链与主机名验证。</li>
+            <li>4 个节点均为进程内真实 TLS 服务（127.0.0.1 临时端口），证书由卷内持久化的 OLD/NEW CA 用 RSA-2048 签发，校验使用 OpenSSL 完整链与主机名验证。</li>
+            <li>保留数据卷重建容器时两代 CA 与各节点两代叶证书按校验结果复用，CA 指纹不变；启动即从旧根状态 A 开始新一轮演练。</li>
             <li>每个计划步骤只重载一个节点；一次重载可同时更换叶子证书与信任束。</li>
             <li>失败注入会真实停止监听、触发失败并把上一版 PEM 配置重新拉起，计划游标不前进。</li>
-            <li>部署方式：<code>docker compose up --build</code>，浏览器打开 <code>http://localhost:8000</code>。</li>
+            <li>部署方式：<code>docker compose up --build</code>，浏览器打开 <code>http://localhost:8000</code>；<code>docker compose down</code> 不删卷，<code>docker compose down -v</code> 才清空 PKI 重新初始化。</li>
           </ul>
         </section>
       </aside>

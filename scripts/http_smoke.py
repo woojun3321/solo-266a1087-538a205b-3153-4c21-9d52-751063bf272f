@@ -55,6 +55,24 @@ def main() -> int:
           "candidate links:", len(topo["candidate_links"]))
     assert len(topo["nodes"]) == 4 and len(topo["candidate_links"]) == 12
 
+    pki = call("/api/pki")
+    import re
+    fp_re = re.compile(r"^([0-9A-F]{2}:){31}[0-9A-F]{2}$")
+    print("[2b] pki volume_mode=%s counts=%s" % (pki["volume_mode"], pki["counts"]))
+    assert set(pki["ca"]) == {"old", "new"}
+    assert fp_re.match(pki["ca"]["old"]["fingerprint_sha256"])
+    assert fp_re.match(pki["ca"]["new"]["fingerprint_sha256"])
+    assert len(pki["leaves"]) == 4
+    for nid, gens in pki["leaves"].items():
+        assert set(gens) == {"old", "new"}
+        for gen, entry in gens.items():
+            assert entry["status"] in {"reused", "adopted", "issued", "reissued"}
+            assert fp_re.match(entry["fingerprint_sha256"])
+    page_html = get_raw("/").decode("utf-8")
+    assert "CA 指纹核对与证书复用台账" in page_html
+    assert pki["ca"]["old"]["fingerprint_sha256"] in page_html
+    assert pki["ca"]["new"]["fingerprint_sha256"] in page_html
+
     plan_resp = call("/api/plan", {"links": links, "cap": 4})
     session = plan_resp["session"]
     plan = session["plan"]

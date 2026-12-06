@@ -16,10 +16,17 @@ if [ -d /tmp/pylibs ]; then
 fi
 
 echo "== syntax check =="
-python3 -m py_compile drill/*.py tests/selftest.py scripts/http_smoke.py
+python3 -m py_compile drill/*.py tests/selftest.py scripts/http_smoke.py scripts/volume_rebuild_check.py
 if command -v node >/dev/null 2>&1; then
   node --check drill/static/app.js && echo "app.js syntax OK"
 fi
 
 echo "== self-test suite =="
 python3 tests/selftest.py "$@"
+
+echo "== volume rebuild / material corruption end-to-end =="
+if python3 -c "import flask, cryptography" >/dev/null 2>&1; then
+  python3 scripts/volume_rebuild_check.py
+else
+  echo "SKIP: flask/cryptography not importable by this python; install requirements.txt to run the volume rebuild checker."
+fi
