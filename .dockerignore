@@ -1,0 +1,9 @@
+.git
+.gitignore
+.drill-data
+**/__pycache__
+**/*.pyc
+tests
+scripts
+README.md
+*.md

@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>mTLS 换根演练台 · 代理×2 / 网关×2 / 新旧 CA</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="10" width="16" height="10" rx="2"/>
+            <path d="M8 10V7a4 4 0 0 1 8 0v3"/>
+            <circle cx="12" cy="15" r="1.6"/>
+          </svg>
+        </span>
+        <div>
+          <h1>双向 TLS 换根演练台</h1>
+          <p class="subtitle">部署代理 ×2 · 发布网关 ×2 · 新旧两套 CA · 每条链路重载后真实 mTLS 实测</p>
+        </div>
+      </div>
+      <div class="ca-badges">
+        <span class="ca-badge ca-old"><i></i>OLD CA（旧根）</span>
+        <span class="ca-badge ca-new"><i></i>NEW CA（新根）</span>
+        <span class="env-badge" id="envBadge">环境初始化中…</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 节点实时状态 -->
+    <section class="card" id="nodesCard">
+      <div class="card-head">
+        <h2><span class="step-no">0</span>内置节点实时状态</h2>
+        <div class="card-actions">
+          <button class="btn btn-ghost" id="btnRefresh" type="button">刷新状态</button>
+          <button class="btn btn-ghost danger-ghost" id="btnReset" type="button">重置演练环境</button>
+        </div>
+      </div>
+      <div class="node-grid" id="nodeGrid"><!-- JS render --></div>
+      <p class="hint">节点状态含义：<b>A</b>=旧证书/仅旧根（基线） · <b>B</b>=旧证书/双根 · <b>C</b>=新证书/双根 · <b>D</b>=新证书/仅新根（目标）。重载会真实重建该节点的 TLS 监听并更换证书与信任束。</p>
+    </section>
+
+    <div class="layout-grid">
+      <div class="col-main">
+        <!-- 第一步：勾选调用关系 + 上限 -->
+        <section class="card">
+          <div class="card-head">
+            <h2><span class="step-no">1</span>勾选现有调用关系</h2>
+            <span class="muted" id="selectedCount">已选 0 条</span>
+          </div>
+          <div class="link-groups" id="linkGroups"><!-- JS render --></div>
+          <div class="link-toolbar">
+            <button class="btn btn-mini" type="button" data-select="default">恢复默认（4 条代理→网关）</button>
+            <button class="btn btn-mini" type="button" data-select="all">全选 12 条</button>
+            <button class="btn btn-mini" type="button" data-select="none">清空</button>
+          </div>
+
+          <div class="cap-row">
+            <label for="capInput">可同时信任新旧 CA 的节点数上限 <b>K</b></label>
+            <div class="cap-control">
+              <button class="cap-step" id="capMinus" type="button" aria-label="减少">−</button>
+              <input id="capInput" type="number" min="0" max="4" step="1" value="4" inputmode="numeric">
+              <button class="cap-step" id="capPlus" type="button" aria-label="增加">+</button>
+              <span class="cap-max">/ 4 台节点</span>
+            </div>
+            <p class="hint">K 是换根过程中任意时刻允许处于 B/C（双根信任）状态的节点数峰值。默认勾选的 4 条代理↔网关调用构成 K2,2 环，状态搜索给出的最低双根峰值为 <b>4</b>（默认 K=4 可生成 8 次重载的最优计划）；把 K 改成 1–3 可查看“无解原因”诊断。</p>
+          </div>
+
+          <div class="form-actions">
+            <button class="btn btn-primary big" id="btnPlan" type="button">生成换根计划</button>
+            <span class="form-error" id="planFormError"></span>
+          </div>
+        </section>
+
+        <!-- 计划结果 -->
+        <section class="card" id="planCard" hidden>
+          <div class="card-head">
+            <h2><span class="step-no">2</span>换根计划</h2>
+            <span class="plan-status" id="planStatus"></span>
+          </div>
+          <div id="planBody"></div>
+        </section>
+
+        <!-- 执行控制台 -->
+        <section class="card" id="runCard" hidden>
+          <div class="card-head">
+            <h2><span class="step-no">3</span>逐步执行与链路实测</h2>
+            <span class="muted" id="progressText"></span>
+          </div>
+          <div class="progress-track"><div class="progress-bar" id="progressBar"></div></div>
+          <div class="current-step" id="currentStep"></div>
+
+          <label class="fail-inject">
+            <input type="checkbox" id="injectFailure">
+            <span>模拟下一次重载失败（停止该节点监听后触发失败并自动回滚到上一步配置，停在本步等待重试）</span>
+          </label>
+
+          <div class="form-actions run-actions">
+            <button class="btn btn-primary big" id="btnStep" type="button">执行下一步</button>
+            <button class="btn btn-warn" id="btnRetry" type="button" hidden>重试本步（关闭故障注入）</button>
+            <button class="btn btn-warn-outline" id="btnRetryFail" type="button" hidden>再次模拟失败</button>
+            <button class="btn btn-ghost" id="btnProbeAll" type="button">立即实测全部选定链路</button>
+          </div>
+          <div class="run-alert" id="runAlert" hidden></div>
+
+          <h3 class="subhead">执行日志与每步 mTLS 实测</h3>
+          <div class="event-log" id="eventLog"><p class="muted">尚未执行任何步骤。</p></div>
+        </section>
+      </div>
+
+      <aside class="col-side">
+        <section class="card">
+          <div class="card-head"><h2>选定链路实时实测</h2></div>
+          <div class="probe-list" id="probeList">
+            <p class="muted">生成计划并执行后，每条链路的全新 mTLS 连接结果会显示在这里。</p>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h2>mTLS 兼容规则</h2></div>
+          <div class="rule-box">
+            <p>链路 <code>S → T</code> 可用，当且仅当双向证书校验都通过：</p>
+            <ul>
+              <li>S 出示证书的签发 CA ∈ <b>T 的信任根</b></li>
+              <li>T 出示证书的签发 CA ∈ <b>S 的信任根</b></li>
+            </ul>
+            <table class="compat-table">
+              <thead><tr><th></th><th>A</th><th>B</th><th>C</th><th>D</th></tr></thead>
+              <tbody id="compatBody"></tbody>
+            </table>
+            <p class="hint">✓ 表示该状态组合下链路可建立双向 TLS；✗ 表示至少一个方向的链校验失败。计划搜索保证每一步之后所有勾选链路都落在 ✓ 组合上。</p>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h2>演练说明</h2></div>
+          <ul class="note-list">
+            <li>4 个节点均为进程内真实 TLS 服务（127.0.0.1 临时端口），证书由内置 OLD/NEW CA 用 RSA-2048 实时签发，校验使用 OpenSSL 完整链与主机名验证。</li>
+            <li>每个计划步骤只重载一个节点；一次重载可同时更换叶子证书与信任束。</li>
+            <li>失败注入会真实停止监听、触发失败并把上一版 PEM 配置重新拉起，计划游标不前进。</li>
+            <li>部署方式：<code>docker compose up --build</code>，浏览器打开 <code>http://localhost:8000</code>。</li>
+          </ul>
+        </section>
+      </aside>
+    </div>
+
+    <footer class="footer">
+      <span>mTLS Root Rotation Drill · Flask + Python ssl/cryptography · Docker Compose</span>
+      <span id="footerStatus"></span>
+    </footer>
+  </main>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
